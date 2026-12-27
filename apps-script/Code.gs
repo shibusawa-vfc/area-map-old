@@ -40,10 +40,12 @@ const MAX_HISTORY = 20; // 画面に返す履歴の件数(シートにはすべ�
 const CONFIG_HOME_LAT = '器具置場の緯度';
 const CONFIG_HOME_LON = '器具置場の経度';
 const CONFIG_BOUNDARY_SOURCE = '境界の出典';
-const POINT_HEAD = ['ID', '緯度', '経度', 'メリット', '測定日', '測定時刻', 'メモ', '種別', '登録日時', '登録者', '更新日時', '更新者'];
+// 列を足すときは SCHEMA も変える(すでにあるシートに、足りない列を自動で差し込むため。migrate を参照)
+const SCHEMA = '2';
+const POINT_HEAD = ['ID', '緯度', '経度', 'メリット', '測定日', '測定時刻', 'メモ', '種別', '登録日時', '登録者', '更新日時', '更新者', '容量'];
 const SHEETS = {
   points: { name: '地点', head: POINT_HEAD },
-  history: { name: '更新履歴', head: ['地点ID', '上書きされた日時', '緯度', '経度', 'メリット', '測定日', '測定時刻', 'メモ', '種別', '入力日時', '入力者'] },
+  history: { name: '更新履歴', head: ['地点ID', '上書きされた日時', '緯度', '経度', 'メリット', '測定日', '測定時刻', 'メモ', '種別', '入力日時', '入力者', '容量'] },
   deleted: { name: '削除履歴', head: POINT_HEAD.concat(['削除日時', '削除者']) },
   // 設置ごとに変わる値。「値」の列を手で書き換える
   config: {
@@ -58,12 +60,27 @@ const SHEETS = {
   // 管内の境界線。1行に1点。同じ区域の点を「順番」の順につないで線にする
   boundary: { name: '境界', head: ['区域', '順番', '緯度', '経度'] },
 };
-const KIND_BASE = '器具置場';
-const KIND_POINT = '測定地点';
+// 地点の種別。「種別」の列には右の名前で入れる。
+//   無線通信感度の地図: point(メリットあり)、base
+//   消防水利の地図:     hydrant、tank(容量 m³ を持てる)
+const KIND_LABEL = { point: '測定地点', base: '器具置場', hydrant: '消火栓', tank: '防火水槽' };
+const MAX_CAPACITY = 100000;
+// 「種別」の列の文字から種別を決める。空欄や知らない文字は測定地点として扱う
+function kindOf(label) {
+  const s = String(label).trim();
+  for (const k in KIND_LABEL) if (KIND_LABEL[k] === s) return k;
+  return 'point';
+}
+// 「容量」の列の文字を数値にする。防火水槽以外、空欄、読めない値は null
+function capacityOf(kind, v) {
+  const n = parseFloat(v);
+  return kind === 'tank' && isFinite(n) && n > 0 && n <= MAX_CAPACITY ? n : null;
+}
 
 // ---------- 入口 ----------
 function doGet() {
   try {
+    migrate();
     return json({ ok: true, points: readPoints(false).map(toPublic), config: readConfig() });
   } catch (e) {
     return failed(e);
@@ -103,6 +120,11 @@ function doPost(e) {
   if (req.action === 'forget') {
     CacheService.getScriptCache().remove('PASSWORD');
     return json({ ok: true });
+  }
+  try {
+    migrate();
+  } catch (err) {
+    return failed(err);
   }
   const lock = LockService.getScriptLock();
   try {
@@ -153,8 +175,9 @@ function handle(req) {
     // 更新前の状態を履歴に残す。入力日時・入力者は「その状態を書いた日時と人」
     appendRows('history', [[
       old.id, replaced, old.lat, old.lon, old.merit === null ? '' : old.merit, old.date, old.time, old.memo,
-      old.kind === 'base' ? KIND_BASE : KIND_POINT,
+      KIND_LABEL[old.kind],
       old.updated || old.created || '', old.updated ? (old.updater || '') : (old.author || ''),
+      old.capacity === null ? '' : old.capacity,
     ]]);
     p.id = old.id;
     p.created = old.created;
@@ -191,11 +214,18 @@ function clean(p) {
     throw bad('緯度・経度が数値ではありません');
   }
   if (lat < -90 || lat > 90 || lon < -180 || lon > 180) throw bad('緯度・経度の範囲が正しくありません');
-  const kind = p.kind === 'base' ? 'base' : 'point';
+  const kind = Object.prototype.hasOwnProperty.call(KIND_LABEL, p.kind) ? p.kind : 'point';
   let merit = null;
   if (kind === 'point') {
     merit = Number(p.merit);
     if (p.merit === null || p.merit === '' || [0, 1, 2, 3, 4, 5].indexOf(merit) < 0) throw bad('メリットは0〜5で指定してください');
+  }
+  // 容量(m³)は防火水槽だけが持つ。空欄でもよい
+  let capacity = null;
+  if (kind === 'tank' && p.capacity !== null && p.capacity !== undefined && p.capacity !== '') {
+    capacity = Number(p.capacity);
+    if (!isFinite(capacity) || capacity <= 0 || capacity > MAX_CAPACITY) throw bad('容量は、0より大きい数値(m³)で指定してください');
+    capacity = Math.round(capacity * 10) / 10;
   }
   let date = String(p.date || '');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) date = '';
@@ -206,6 +236,7 @@ function clean(p) {
     lon: Math.round(lon * 1e6) / 1e6,
     kind: kind,
     merit: merit,
+    capacity: capacity,
     memo: String(p.memo || '').trim().slice(0, 200),
     date: date,
     time: time,
@@ -231,6 +262,38 @@ function sheet(key) {
     if (def.rows) sh.getRange(2, 1, def.rows.length, def.head.length).setValues(def.rows);
   }
   return sh;
+}
+
+// すでにあるシートに、あとから増えた列(見出しにない列)を差し込む。
+// 列を足した版に入れ替えたあと、最初の呼び出しで一度だけ動く。済んだことは6時間覚えておき、毎回は調べない
+function migrate() {
+  const cache = CacheService.getScriptCache();
+  if (cache.get('SCHEMA') === SCHEMA) return;
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000); // 同時に動いて、同じ列を二重に差し込まないように
+  try {
+    ['points', 'history', 'deleted'].forEach(function (key) {
+      const def = SHEETS[key];
+      const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(def.name);
+      if (!sh) return; // まだないシートは、使うときに新しい見出しで作られる
+      const readHead = function () {
+        return sh.getRange(1, 1, 1, Math.max(sh.getLastColumn(), 1)).getDisplayValues()[0]
+          .map(function (v) { return String(v).trim(); });
+      };
+      let head = readHead();
+      def.head.forEach(function (title, i) {
+        if (head.indexOf(title) >= 0) return;
+        if (i + 1 > sh.getMaxColumns()) sh.insertColumnAfter(sh.getMaxColumns());
+        else sh.insertColumnBefore(i + 1);
+        sh.getRange(1, i + 1, sh.getMaxRows(), 1).setNumberFormat('@');
+        sh.getRange(1, i + 1).setValue(title).setFontWeight('bold');
+        head = readHead();
+      });
+    });
+  } finally {
+    lock.releaseLock();
+  }
+  cache.put('SCHEMA', SCHEMA, 21600);
 }
 
 function dataRows(key) {
@@ -299,8 +362,9 @@ function writeRow(key, row, values) {
 function toRow(p) {
   return [
     p.id, p.lat, p.lon, p.merit === null ? '' : p.merit, p.date, p.time, p.memo,
-    p.kind === 'base' ? KIND_BASE : KIND_POINT,
+    KIND_LABEL[p.kind],
     p.created || '', p.author || '', p.updated || '', p.updater || '',
+    p.capacity === null || p.capacity === undefined ? '' : p.capacity,
   ];
 }
 
@@ -309,14 +373,14 @@ function toPoint(r) {
   const lat = parseFloat(r[1]);
   const lon = parseFloat(r[2]);
   if (!isFinite(lat) || !isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
-  const kind = String(r[7]).trim() === KIND_BASE ? 'base' : 'point';
+  const kind = kindOf(r[7]);
   let merit = null;
   if (kind === 'point') {
     if (!/^[0-5]$/.test(String(r[3]).trim())) return null;
     merit = Number(r[3]);
   }
   const p = {
-    id: String(r[0]).trim(), lat: lat, lon: lon, kind: kind, merit: merit,
+    id: String(r[0]).trim(), lat: lat, lon: lon, kind: kind, merit: merit, capacity: capacityOf(kind, r[12]),
     memo: String(r[6]), date: String(r[4]).trim(), time: String(r[5]).trim(),
     created: String(r[8]).trim(), author: String(r[9]).trim(),
   };
@@ -376,7 +440,7 @@ function withHistory(points) {
   const by = {};
   dataRows('history').forEach(function (r) {
     const id = String(r[0]).trim();
-    const kind = String(r[8]).trim() === KIND_BASE ? 'base' : 'point';
+    const kind = kindOf(r[8]);
     const lat = parseFloat(r[2]);
     const lon = parseFloat(r[3]);
     // 手で直されて読めなくなった行は飛ばす(そのまま返すと、画面で履歴が開けなくなる)
@@ -384,7 +448,8 @@ function withHistory(points) {
     if (kind === 'point' && !/^[0-5]$/.test(String(r[4]).trim())) return;
     (by[id] = by[id] || []).push({
       lat: lat, lon: lon, kind: kind,
-      merit: kind === 'base' ? null : Number(r[4]),
+      merit: kind === 'point' ? Number(r[4]) : null,
+      capacity: capacityOf(kind, r[11]),
       memo: String(r[7]), date: String(r[5]).trim(), time: String(r[6]).trim(),
       at: String(r[9]).trim(), name: String(r[10]).trim(), replaced: String(r[1]).trim(),
     });

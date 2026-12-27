@@ -14,11 +14,12 @@
          font-size: 15px; color: #1c2430; }
   header { display: flex; align-items: center; gap: 8px; padding: 8px 10px;
            background: #1f3a5f; color: #fff; flex-wrap: wrap; }
-  header h1 { font-size: 16px; margin: 0; margin-right: auto; font-weight: 600; white-space: nowrap; }
-  /* 副題: いま表示している地図の種類(種類を切り替えたら、ここを書き換える) */
-  #subtitle { font-size: .92em; font-weight: 400; opacity: .85; margin-left: 8px; }
-  /* 題名とボタンが1行に入りきらない幅では、題名を1行目、ボタンを2行目に分ける */
-  @media (max-width: 860px) { header h1 { flex-basis: 100%; } }
+  /* 題名と、地図の種類を切り替えるタブ */
+  #title { display: flex; align-items: center; gap: 10px; margin-right: auto; }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; white-space: nowrap; }
+  #tabs { display: flex; gap: 4px; }
+  /* 題名とボタンが1行に入りきらない幅では、題名とタブを1行目、ボタンを2行目に分ける */
+  @media (max-width: 960px) { #title { flex-basis: 100%; } }
   button { font: inherit; padding: 8px 12px; border-radius: 6px; border: 1px solid #b8c0cc;
            background: #fff; color: #1c2430; cursor: pointer; }
   button.primary { background: #1f3a5f; border-color: #1f3a5f; color: #fff; }
@@ -29,9 +30,15 @@
      (同じ行に入れると、最後のボタンだけが次の行にこぼれる) */
   @media (max-width: 480px) {
     header { gap: 4px; padding: 6px 8px; }
-    header h1 { font-size: 13px; flex-basis: 100%; }
+    header h1 { font-size: 13px; }
+    #title { gap: 6px; }
     header button { padding: 8px 4px; font-size: 12px; flex: 1 1 auto; white-space: nowrap; }
   }
+  /* タブ: 選んでいる地図だけ白地にする(上のボタン用の指定より後に書いて、上書きする) */
+  header #tabs button { flex: none; padding: 4px 10px; font-size: 13px; border-radius: 14px; white-space: nowrap;
+                        background: transparent; color: #fff; border: 1px solid rgba(255,255,255,.45); }
+  header #tabs button.on { background: #fff; color: #1f3a5f; border-color: #fff; font-weight: 600; }
+  @media (max-width: 480px) { header #tabs button { padding: 3px 8px; font-size: 12px; } }
   header button:disabled { opacity: .5; }
   #main { flex: 1; min-height: 0; position: relative; display: flex; }
   #map { flex: 1; min-height: 0; }
@@ -52,6 +59,9 @@
   .m2 { background: var(--m2); color: #2b1500; }
   .m1 { background: var(--m1); color: #fff; }
   .m0 { background: var(--m0); color: #fff; }
+  /* 消防水利: 消火栓は赤に「栓」、防火水槽は青に「槽」 */
+  .hyd { background: #d7191c; color: #fff; }
+  .tank { background: #1565c0; color: #fff; }
 
   .ring-label { font-size: 11px; font-weight: 600; color: #1f3a5f; text-align: center; line-height: 16px;
                 background: rgba(255,255,255,.85); border-radius: 8px; }
@@ -79,10 +89,13 @@
   .form .merits input:checked + span { opacity: 1; border-color: #1c2430; }
   .form .merits input:focus-visible + span { outline: 2px solid #1f6feb; outline-offset: 2px; }
   .form .merits.off span { opacity: .15; cursor: default; }
+  .form .merits.kinds { margin-bottom: 10px; }
+  .form .merits.kinds span { font-size: 15px; }
+  .form .fld[hidden] { display: none; }
   .form .hint { min-height: 2.8em; max-width: 270px; color: #44505f; margin-bottom: 8px; }
   .form .fld { display: block; margin-bottom: 8px; }
   .form .fld > span { display: block; font-size: 12px; color: #5a6675; }
-  .form input[type=text], .form input[type=date], .form input[type=datetime-local] { font: inherit; width: 100%; padding: 6px 8px;
+  .form input[type=text], .form input[type=number], .form input[type=date], .form input[type=datetime-local] { font: inherit; width: 100%; padding: 6px 8px;
                        border: 1px solid #b8c0cc; border-radius: 6px; }
   .form .chk { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
   .form .err { color: #b3151a; min-height: 0; }
@@ -109,7 +122,10 @@
 </head>
 <body>
 <header>
-  <h1>渋沢エリアマップ<span id="subtitle">無線通信感度</span></h1>
+  <div id="title">
+    <h1>渋沢エリアマップ</h1>
+    <nav id="tabs" aria-label="地図の種類"></nav>
+  </div>
   <button id="btn-home">器具置場</button>
   <button id="btn-locate">現在地を表示</button>
   <button id="btn-login" hidden>編集</button>
@@ -123,15 +139,15 @@
 </div>
 
 <dialog id="dlg">
-  <h2>データ</h2>
+  <h2 id="data-title">データ</h2>
   <p id="count"></p>
   <button id="btn-export">CSVをダウンロード</button>
 
   <div id="imp-box" hidden>
   <h3>まとめて登録</h3>
-  <p class="sub">1行に1地点、「緯度,経度,メリット,メモ」の順で貼り付けてください(メモは省略可、タブ区切りも可)。</p>
-  <textarea id="imp" placeholder="35.1234,139.5678,5,○○交差点&#10;35.1250,139.5700,3"></textarea>
-  <p><label>測定日 <input type="date" id="imp-date"></label></p>
+  <p class="sub" id="imp-help"></p>
+  <textarea id="imp"></textarea>
+  <p id="imp-date-row"><label>測定日 <input type="date" id="imp-date"></label></p>
   <p><label>登録者 <input type="text" id="imp-name" maxlength="40" placeholder="名前"></label></p>
   <p id="imp-msg" class="sub"></p>
   <div class="btns"><button id="btn-import" class="primary">登録</button></div>

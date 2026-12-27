@@ -22,11 +22,41 @@ const SHED_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true">'
   + '<rect x="7" y="13" width="10" height="8.5" fill="#fff"/>'
   + '<path d="M7 15.6h10M7 18.2h10" stroke="#9aa3ad" stroke-width="0.9"/>'
   + '</svg>';
-// 地点の丸いアイコン(器具置場なら小屋の絵、測定地点ならメリットの数字)
+
+// 地図の種類(題名の横のタブ)。kinds は、その地図に出す地点の種別。
+// 種類を足すときは、ここに1行足し、種別の名前とアイコン(pinSpec)を用意する
+const MAPS = [
+  { key: 'radio', label: '無線通信感度', kinds: ['point', 'base'] },
+  { key: 'water', label: '消防水利', kinds: ['hydrant', 'tank'] },
+];
+const KIND_LABEL = { point: '測定地点', base: BASE_LABEL, hydrant: '消火栓', tank: '防火水槽' };
+// いま表示している地図。URLの末尾(#water など)、前回見ていた地図、の順で決める
+const MAP_KEY = 'area-map-tab';
+let mapKey = MAPS[0].key;
+try {
+  const want = location.hash.slice(1) || localStorage.getItem(MAP_KEY);
+  if (MAPS.some((m) => m.key === want)) mapKey = want;
+} catch (e) { /* 覚えていなくても支障なし */ }
+const curMap = () => MAPS.find((m) => m.key === mapKey);
+// いまの地図に出す地点だけを取り出す
+const shown = () => points.filter((p) => curMap().kinds.includes(p.kind));
+
+// 地点の丸いアイコンの中身(器具置場は小屋の絵、測定地点はメリットの数字、消防水利は「栓」「槽」の字)
+function pinSpec(p) {
+  if (p.kind === 'base') return { cls: 'base', html: SHED_SVG };
+  if (p.kind === 'hydrant') return { cls: 'hyd', html: '栓' };
+  if (p.kind === 'tank') return { cls: 'tank', html: '槽' };
+  return { cls: 'm' + p.merit, html: String(p.merit) };
+}
 function pinEl(p) {
-  return p.kind === 'base'
-    ? el('span', { className: 'pin base', innerHTML: SHED_SVG })
-    : el('span', { className: 'pin m' + p.merit }, String(p.merit));
+  const s = pinSpec(p);
+  return el('span', { className: 'pin ' + s.cls, innerHTML: s.html });
+}
+// 地点の見出し(「メリット5」「防火水槽(40m³)」など)
+function kindTitle(p) {
+  if (p.kind === 'point') return 'メリット' + p.merit;
+  if (p.kind === 'tank' && p.capacity) return KIND_LABEL.tank + '(' + p.capacity + 'm³)';
+  return KIND_LABEL[p.kind] || '';
 }
 
 // 設置ごとに変わる情報: 器具置場(地図の中央にする場所)と、管内の境界線。
@@ -261,7 +291,7 @@ function drawHome() {
     }).addTo(rings);
   }
   L.marker([HOME.lat, HOME.lon], { icon: pinIcon({ kind: 'base' }), zIndexOffset: 3000, title: BASE_LABEL })
-    .bindPopup('<b>' + BASE_LABEL + '</b><br>無線の基地局側')
+    .bindPopup(() => '<b>' + BASE_LABEL + '</b>' + (mapKey === 'radio' ? '<br>無線の基地局側' : ''))
     .addTo(homeLayer);
 }
 // 最初に表示する範囲。器具置場が分かっていれば、そこを中央に管内全体がおさまる範囲。
@@ -300,9 +330,10 @@ const markers = L.layerGroup().addTo(map);
 
 function pinIcon(p) {
   const base = p.kind === 'base';
+  const s = pinSpec(p);
   return L.divIcon({
     className: '',
-    html: '<div class="pin ' + (base ? 'base' : 'm' + p.merit) + '">' + (base ? SHED_SVG : p.merit) + '</div>',
+    html: '<div class="pin ' + s.cls + '">' + s.html + '</div>',
     iconSize: base ? [38, 38] : [28, 28],
     iconAnchor: base ? [19, 19] : [14, 14],
   });
@@ -332,9 +363,21 @@ const meritDlg = document.getElementById('merit-dlg');
 }
 function renderLegend() {
   const box = legend.getContainer();
-  box.replaceChildren(el('summary', {}, 'メリット(全' + points.filter(p => p.kind !== 'base').length + '地点)'));
+  if (mapKey !== 'radio') {
+    // 消防水利など: 種別ごとの件数
+    box.replaceChildren(el('summary', {}, curMap().label + '(全' + shown().length + 'か所)'));
+    for (const kind of curMap().kinds) {
+      box.append(el('div', { className: 'row' },
+        pinEl({ kind }),
+        el('span', {}, KIND_LABEL[kind]),
+        el('span', { className: 'n' }, String(points.filter(p => p.kind === kind).length))));
+    }
+    box.append(el('div', { className: 'row' }, pinEl({ kind: 'base' }), el('span', {}, BASE_LABEL)));
+    return;
+  }
+  box.replaceChildren(el('summary', {}, 'メリット(全' + points.filter(p => p.kind === 'point').length + '地点)'));
   for (const m of MERITS) {
-    const n = points.filter(p => p.kind !== 'base' && p.merit === m).length;
+    const n = points.filter(p => p.kind === 'point' && p.merit === m).length;
     const row = el('button', { type: 'button', className: 'row', title: '押すと解説を表示' },
       el('span', { className: 'pin m' + m }, String(m)),
       el('span', {}, MERIT[m][0]),
@@ -350,7 +393,8 @@ function renderLegend() {
 // ---------- 表示 ----------
 // 地点にマウスを合わせたときに出す小さな表示(メリットと日時)
 function hoverTip(p) {
-  const d = el('div', {}, el('b', {}, p.kind === 'base' ? BASE_LABEL : 'メリット' + p.merit));
+  const d = el('div', {}, el('b', {}, kindTitle(p)));
+  if (p.memo && p.kind !== 'point') d.append(el('div', {}, p.memo));
   if (p.date) d.append(el('div', {}, '測定 ' + p.date + (p.time ? ' ' + p.time : '')));
   if (p.created) d.append(el('div', {}, '登録 ' + p.created.slice(0, 16).replace('T', ' ')));
   return d;
@@ -358,11 +402,11 @@ function hoverTip(p) {
 function render() {
   markers.clearLayers();
   // 器具置場を上に、メリットの低い地点を上に重ねる(届かない場所を見落とさないため)
-  for (const p of points) {
+  for (const p of shown()) {
     L.marker([p.lat, p.lon], {
       icon: pinIcon(p),
-      zIndexOffset: p.kind === 'base' ? 2000 : (6 - p.merit) * 100,
-      alt: p.kind === 'base' ? BASE_LABEL : 'メリット' + p.merit,
+      zIndexOffset: p.kind === 'base' ? 2000 : p.kind === 'point' ? (6 - p.merit) * 100 : 0,
+      alt: kindTitle(p),
     }).bindTooltip(hoverTip(p), { direction: 'top', offset: [0, -14], className: 'tip' })
       .on('click', () => showInfo(p)).addTo(markers);
   }
@@ -371,15 +415,35 @@ function render() {
   document.getElementById('btn-here').hidden = !user;
   document.getElementById('btn-logout').hidden = !user;
   document.getElementById('imp-box').hidden = !user;
-  document.getElementById('count').textContent = '登録: ' + points.length + '件';
+  document.getElementById('count').textContent = curMap().label + ': ' + shown().length + '件';
+  renderTabs();
 }
 
+// ---------- 地図の種類の切り替え(タブ) ----------
+function renderTabs() {
+  const box = document.getElementById('tabs');
+  box.replaceChildren();
+  for (const m of MAPS) {
+    const b = el('button', { type: 'button', className: m.key === mapKey ? 'on' : '' }, m.label);
+    b.setAttribute('aria-pressed', String(m.key === mapKey));
+    b.onclick = () => setMap(m.key);
+    box.append(b);
+  }
+}
+function setMap(key) {
+  if (key === mapKey || !MAPS.some((m) => m.key === key)) return;
+  mapKey = key;
+  try { localStorage.setItem(MAP_KEY, key); } catch (e) { /* 覚えられなくても支障なし */ }
+  // URLの末尾にも出す(そのURLを開くと、同じ地図が開く)。最初の地図のときは何も付けない
+  history.replaceState(null, '', key === MAPS[0].key ? location.pathname + location.search : '#' + key);
+  map.closePopup();
+  render();
+}
+window.addEventListener('hashchange', () => setMap(location.hash.slice(1) || MAPS[0].key));
+
 function showInfo(p) {
-  const base = p.kind === 'base';
   const d = el('div', { className: 'info' });
-  d.append(el('h3', {},
-    pinEl(p),
-    base ? BASE_LABEL : 'メリット' + p.merit));
+  d.append(el('h3', {}, pinEl(p), kindTitle(p)));
   if (p.memo) d.append(el('p', {}, p.memo));
   if (p.date) d.append(el('p', {}, '測定: ' + p.date + (p.time ? ' ' + p.time : '')));
   const stamp = (label, at, who) => at ? label + ': ' + fmtAt(at) + (who ? ' / ' + who : '') : '';
@@ -422,9 +486,7 @@ function showHistory(p) {
   const d = el('div', { className: 'info hist' }, el('h3', {}, '更新前の状態'));
   [...p.history].reverse().forEach((h) => {
     const item = el('div', { className: 'item' });
-    item.append(el('p', {},
-      pinEl(h),
-      ' ' + (h.kind === 'base' ? BASE_LABEL : 'メリット' + h.merit)));
+    item.append(el('p', {}, pinEl(h), ' ' + kindTitle(h)));
     if (h.memo) item.append(el('p', {}, h.memo));
     if (h.date) item.append(el('p', {}, '測定: ' + h.date + (h.time ? ' ' + h.time : '')));
     item.append(el('p', { className: 'sub' }, '入力: ' + fmtAt(h.at) + (h.name ? ' / ' + h.name : '')));
@@ -435,7 +497,7 @@ function showHistory(p) {
       if (askName('戻す人') === null) return;
       const done = busy(back, '戻しています…');
       try {
-        const point = { lat: h.lat, lon: h.lon, kind: h.kind, merit: h.merit, memo: h.memo, date: h.date, time: h.time };
+        const point = { lat: h.lat, lon: h.lon, kind: h.kind, merit: h.merit, capacity: h.capacity, memo: h.memo, date: h.date, time: h.time };
         await api({ action: 'update', id: p.id, point });
         map.closePopup();
       } catch (e) {
@@ -455,7 +517,71 @@ function showHistory(p) {
 // ---------- 入力フォーム ----------
 let draft = null; // 入力中の位置を示す仮マーカー
 
+// フォームを吹き出しで開く。新しく登録するときは、その位置に仮の印を出す
+function showForm(latlng, f, isNew) {
+  const popup = L.popup({ minWidth: 250, offset: [0, -4] }).setLatLng(latlng).setContent(f).openOn(map);
+  if (isNew) {
+    draft = L.circleMarker(latlng, { radius: 6, color: '#1c2430', weight: 2, fillColor: '#fff', fillOpacity: 1 }).addTo(map);
+    const mine = draft;
+    popup.once('remove', () => { mine.remove(); if (draft === mine) draft = null; });
+  }
+}
+
+// 消防水利(消火栓・防火水槽)の入力フォーム。種類を選び、防火水槽なら容量も入れられる
+function openWaterForm(latlng, p) {
+  const f = el('form', { className: 'form' });
+  const kinds = el('div', { className: 'merits kinds' });
+  for (const k of ['hydrant', 'tank']) {
+    const input = el('input', { type: 'radio', name: 'kind', value: k, checked: p ? p.kind === k : k === 'hydrant' });
+    input.onchange = () => syncKind();
+    kinds.append(el('label', {}, input, el('span', { className: pinSpec({ kind: k }).cls }, KIND_LABEL[k])));
+  }
+  const capacity = el('input', {
+    type: 'number', min: '0', step: 'any', inputMode: 'decimal', placeholder: '例: 40',
+    value: p && p.capacity ? String(p.capacity) : '',
+  });
+  const capFld = el('label', { className: 'fld' }, el('span', {}, '容量(m³・任意)'), capacity);
+  const memo = el('input', { type: 'text', maxLength: 200, value: p ? p.memo : '', placeholder: '例: ○○公園の入口、歩道上' });
+  const who = el('input', { type: 'text', maxLength: 40, value: myName, placeholder: '名前' });
+  const err = el('div', { className: 'err' });
+  const saveBtn = el('button', { type: 'submit', className: 'primary' }, p ? '更新' : '登録');
+  const cancel = el('button', { type: 'button', className: 'sp' }, 'キャンセル');
+  cancel.onclick = () => map.closePopup();
+  const kindNow = () => kinds.querySelector('input:checked').value;
+  const syncKind = () => { capFld.hidden = kindNow() !== 'tank'; };
+
+  f.append(
+    kinds, capFld,
+    el('label', { className: 'fld' }, el('span', {}, 'メモ(任意)'), memo),
+    el('label', { className: 'fld' }, el('span', {}, p ? '更新者' : '登録者'), who),
+    err,
+    el('div', { className: 'btns' }, saveBtn, cancel));
+  syncKind();
+
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const kind = kindNow();
+    const cap = kind === 'tank' && capacity.value.trim() !== '' ? Number(capacity.value) : null;
+    if (cap !== null && !(cap > 0)) { err.textContent = '容量は、0より大きい数字で入力してください'; capacity.focus(); return; }
+    if (!who.value.trim()) { err.textContent = (p ? '更新者' : '登録者') + 'の名前を入力してください'; who.focus(); return; }
+    saveName(who.value.trim());
+    const point = { lat: latlng.lat, lon: latlng.lng, kind, merit: null, capacity: cap, memo: memo.value, date: '', time: '' };
+    err.textContent = '';
+    const done = busy(saveBtn, p ? '更新中…' : '登録中…');
+    try {
+      await api(p ? { action: 'update', id: p.id, point } : { action: 'add', point });
+      map.closePopup();
+    } catch (e) {
+      err.textContent = e.message;
+      done();
+    }
+  };
+  showForm(latlng, f, !p);
+}
+
 function openForm(latlng, p) {
+  // 消防水利の地点(または、消防水利の地図での新規登録)は専用のフォームで
+  if (p ? p.kind === 'hydrant' || p.kind === 'tank' : mapKey === 'water') { openWaterForm(latlng, p); return; }
   const f = el('form', { className: 'form' });
   const hint = el('div', { className: 'hint' }, 'メリットを選んでください');
   const merits = el('div', { className: 'merits' });
@@ -520,12 +646,7 @@ function openForm(latlng, p) {
     }
   };
 
-  const popup = L.popup({ minWidth: 250, offset: [0, -4] }).setLatLng(latlng).setContent(f).openOn(map);
-  if (!p) {
-    draft = L.circleMarker(latlng, { radius: 6, color: '#1c2430', weight: 2, fillColor: '#fff', fillOpacity: 1 }).addTo(map);
-    const mine = draft;
-    popup.once('remove', () => { mine.remove(); if (draft === mine) draft = null; });
-  }
+  showForm(latlng, f, !p);
 }
 
 // ポップアップを閉じるためのタップで新しいフォームが開かないようにする
@@ -767,7 +888,19 @@ hereBtn.onclick = () => {
 
 // ---------- データ(CSV) ----------
 const dlg = document.getElementById('dlg');
+// 「まとめて登録」の説明と記入例。地図の種類ごとに貼り付ける項目が違う
+const IMPORT_HELP = {
+  radio: ['1行に1地点、「緯度,経度,メリット,メモ」の順で貼り付けてください(メモは省略可、タブ区切りも可)。',
+    '35.1234,139.5678,5,○○交差点\n35.1250,139.5700,3'],
+  water: ['1行に1か所、「緯度,経度,種類,容量,メモ」の順で貼り付けてください。種類は「消火栓」か「防火水槽」(省略すると消火栓)。'
+    + '容量(m³)とメモは省略可、タブ区切りも可。',
+    '35.1234,139.5678,消火栓,,○○公園の入口\n35.1250,139.5700,防火水槽,40'],
+};
 document.getElementById('btn-data').onclick = () => {
+  document.getElementById('data-title').textContent = 'データ(' + curMap().label + ')';
+  document.getElementById('imp-help').textContent = IMPORT_HELP[mapKey][0];
+  document.getElementById('imp').placeholder = IMPORT_HELP[mapKey][1];
+  document.getElementById('imp-date-row').hidden = mapKey !== 'radio';
   document.getElementById('imp-date').value = today();
   document.getElementById('imp-name').value = myName;
   document.getElementById('imp-msg').textContent = '';
@@ -783,12 +916,21 @@ function csvCell(v) {
   return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 }
 document.getElementById('btn-export').onclick = () => {
-  const rows = [['緯度', '経度', 'メリット', '測定日', '測定時刻', 'メモ', '種別', '登録者', '登録日時', '更新者', '更新日時']];
-  for (const p of points) {
-    rows.push([p.lat, p.lon, p.merit, p.date, p.time, p.memo, p.kind === 'base' ? BASE_LABEL : '測定地点', p.author, p.created, p.updater, p.updated]);
+  // いま表示している地図の地点だけを書き出す
+  let rows;
+  if (mapKey === 'radio') {
+    rows = [['緯度', '経度', 'メリット', '測定日', '測定時刻', 'メモ', '種別', '登録者', '登録日時', '更新者', '更新日時']];
+    for (const p of shown()) {
+      rows.push([p.lat, p.lon, p.merit, p.date, p.time, p.memo, KIND_LABEL[p.kind], p.author, p.created, p.updater, p.updated]);
+    }
+  } else {
+    rows = [['緯度', '経度', '種類', '容量(m3)', 'メモ', '登録者', '登録日時', '更新者', '更新日時']];
+    for (const p of shown()) {
+      rows.push([p.lat, p.lon, KIND_LABEL[p.kind], p.capacity, p.memo, p.author, p.created, p.updater, p.updated]);
+    }
   }
   const csv = '\ufeff' + rows.map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
-  const a = el('a', { href: URL.createObjectURL(new Blob([csv], { type: 'text/csv' })), download: 'radio-coverage-' + today() + '.csv' });
+  const a = el('a', { href: URL.createObjectURL(new Blob([csv], { type: 'text/csv' })), download: 'area-map-' + mapKey + '-' + today() + '.csv' });
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 };
@@ -801,15 +943,26 @@ function parseImport(text, date) {
     const c = line.split(/[,\t]/).map(s => s.trim());
     let lat = Number(c[0]);
     let lon = Number(c[1]);
-    const merit = /^[0-5]$/.test(c[2] || '') ? Number(c[2]) : NaN; // 空欄を0と読まない
     if (c[0] === '' || c[1] === '' || !isFinite(lat) || !isFinite(lon)) {
       if (i > 0 || /\d/.test(c[0])) bad.push(i + 1); // 1行目の見出しは黙って飛ばす
       return;
     }
     // 経度,緯度の順で貼られた場合は入れ替える(日本国内を想定)
     if (lat > 90 && Math.abs(lon) <= 90) [lat, lon] = [lon, lat];
-    if (Math.abs(lat) > 90 || Math.abs(lon) > 180 || !MERITS.includes(merit)) { bad.push(i + 1); return; }
-    ok.push({ lat, lon, kind: 'point', merit, memo: c.slice(3).join(','), date });
+    if (Math.abs(lat) > 90 || Math.abs(lon) > 180) { bad.push(i + 1); return; }
+    if (mapKey === 'radio') {
+      const merit = /^[0-5]$/.test(c[2] || '') ? Number(c[2]) : NaN; // 空欄を0と読まない
+      if (!MERITS.includes(merit)) { bad.push(i + 1); return; }
+      ok.push({ lat, lon, kind: 'point', merit, memo: c.slice(3).join(','), date });
+      return;
+    }
+    // 消防水利: 緯度,経度,種類,容量,メモ。種類は省略すると消火栓
+    const label = c[2] || KIND_LABEL.hydrant;
+    const kind = ['hydrant', 'tank'].find((k) => KIND_LABEL[k] === label);
+    const capText = c[3] || '';
+    const cap = capText === '' ? null : Number(capText);
+    if (!kind || (cap !== null && !(cap > 0))) { bad.push(i + 1); return; }
+    ok.push({ lat, lon, kind, merit: null, capacity: kind === 'tank' ? cap : null, memo: c.slice(4).join(',') });
   });
   return { ok, bad };
 }
@@ -840,6 +993,7 @@ document.getElementById('btn-home').onclick = () => {
   goHome();
 };
 
+renderTabs(); // 保存先の応答を待たずに、タブだけ先に出す
 api().catch((e) => {
   render();
   showStatus(e.message);
