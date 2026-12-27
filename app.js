@@ -61,8 +61,8 @@ try {
 const RINGS = [500, 1000, 1500, 2000];
 
 let points = [];
-// 登録用のパスワード。空のときは見るだけ(書き込み不可)。
-// 一度通ったらこの端末に覚えておき、「登録終了」を押すか、入力から12時間たつと消す
+// 編集用(登録・更新・削除)のパスワード。空のときは見るだけ(書き込み不可)。
+// 一度通ったらこの端末に覚えておき、「編集終了」を押すか、入力から12時間たつと消す
 // (置き忘れた端末や共用の端末に残り続けないように)。実際の可否は保存先が毎回判定する
 const USER_KEY = 'radio-coverage-pass';
 const USER_KEEP_MS = 12 * 60 * 60 * 1000;
@@ -172,7 +172,7 @@ async function api(body) {
     // 読み込み済みの登録者名・更新履歴も画面から消す
     points.forEach((p) => { delete p.author; delete p.updater; delete p.history; });
     render();
-    if (body) throw new Error('パスワードの入力から12時間たちました。もう一度「登録」を押してください');
+    if (body) throw new Error('パスワードの入力から12時間たちました。もう一度「編集」を押してください');
   }
   if (body) {
     j = await call(Object.assign({ password: user, name: myName }, body));
@@ -187,7 +187,7 @@ async function api(body) {
   if (j.auth) {
     setUser('');
     render();
-    throw new Error('パスワードの入力が必要です。「登録」を押してください');
+    throw new Error('パスワードの入力が必要です。「編集」を押してください');
   }
   if (!j.ok) throw new Error(j.error || '登録に失敗しました');
   points = j.points;
@@ -642,9 +642,8 @@ map.on('dragstart', () => {
   if (follow) { follow = false; updateLocBtn(); }
 });
 
-// ---------- ログイン ----------
-// サーバーがBasic認証を要求するURLへ移動する。通ると地図に戻ってくる
-// 登録: パスワードを入力して、登録できる状態にする
+// ---------- 編集の開始と終了 ----------
+// 編集: パスワードを入力して、登録・更新・削除ができる状態にする
 const loginDlg = document.getElementById('login-dlg');
 const loginPass = document.getElementById('login-pass');
 const loginMsg = document.getElementById('login-msg');
@@ -681,7 +680,7 @@ document.getElementById('login-form').onsubmit = async (ev) => {
   loginOk.disabled = false;
 };
 
-// 登録終了: 見るだけの状態に戻し、覚えていたパスワードと登録者名を消す
+// 編集終了: 見るだけの状態に戻し、覚えていたパスワードと登録者名を消す
 document.getElementById('btn-logout').onclick = async () => {
   map.closePopup();
   setUser('');
