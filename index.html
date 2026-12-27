@@ -21,7 +21,13 @@
   button.danger { color: #b3151a; border-color: #e0a4a6; }
   header button { border-color: transparent; }
   header button.on { background: #1a73e8; color: #fff; }
-  @media (max-width: 480px) { header h1 { font-size: 13px; } header button { padding: 7px 8px; font-size: 13px; } }
+  /* スマホ: 題名を1行目、ボタンを2行目に分け、ボタンは行いっぱいに並べる
+     (同じ行に入れると、最後のボタンだけが次の行にこぼれる) */
+  @media (max-width: 480px) {
+    header { gap: 4px; padding: 6px 8px; }
+    header h1 { font-size: 13px; flex-basis: 100%; }
+    header button { padding: 8px 4px; font-size: 12px; flex: 1 1 auto; white-space: nowrap; }
+  }
   header button:disabled { opacity: .5; }
   #main { flex: 1; min-height: 0; position: relative; display: flex; }
   #map { flex: 1; min-height: 0; }
