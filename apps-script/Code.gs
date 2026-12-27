@@ -62,8 +62,8 @@ const SHEETS = {
 };
 // 地点の種別。「種別」の列には右の名前で入れる。
 //   無線通信感度の地図: point(メリットあり)、base
-//   消防水利の地図:     hydrant、tank(容量 m³ を持てる)
-const KIND_LABEL = { point: '測定地点', base: '器具置場', hydrant: '消火栓', tank: '防火水槽' };
+//   消防水利の地図:     hydrant、tank(容量 m³ を持てる)、box
+const KIND_LABEL = { point: '測定地点', base: '器具置場', hydrant: '消火栓', tank: '防火水槽', box: '初期消火箱' };
 const MAX_CAPACITY = 100000;
 // 「種別」の列の文字から種別を決める。空欄や知らない文字は測定地点として扱う
 function kindOf(label) {

@@ -27,9 +27,11 @@ const SHED_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true">'
 // 種類を足すときは、ここに1行足し、種別の名前とアイコン(pinSpec)を用意する
 const MAPS = [
   { key: 'radio', label: '無線通信感度', kinds: ['point', 'base'] },
-  { key: 'water', label: '消防水利', kinds: ['hydrant', 'tank'] },
+  { key: 'water', label: '消防水利', kinds: ['hydrant', 'tank', 'box'] },
 ];
-const KIND_LABEL = { point: '測定地点', base: BASE_LABEL, hydrant: '消火栓', tank: '防火水槽' };
+const KIND_LABEL = { point: '測定地点', base: BASE_LABEL, hydrant: '消火栓', tank: '防火水槽', box: '初期消火箱' };
+// 消防水利の地図に出す種別(専用の入力フォームを使う)
+const WATER_KINDS = MAPS.find((m) => m.key === 'water').kinds;
 // いま表示している地図。URLの末尾(#water など)、前回見ていた地図、の順で決める
 const MAP_KEY = 'area-map-tab';
 let mapKey = MAPS[0].key;
@@ -41,11 +43,12 @@ const curMap = () => MAPS.find((m) => m.key === mapKey);
 // いまの地図に出す地点だけを取り出す
 const shown = () => points.filter((p) => curMap().kinds.includes(p.kind));
 
-// 地点の丸いアイコンの中身(器具置場は小屋の絵、測定地点はメリットの数字、消防水利は「栓」「槽」の字)
+// 地点の丸いアイコンの中身(器具置場は小屋の絵、測定地点はメリットの数字、消防水利は「栓」「槽」「箱」の字)
 function pinSpec(p) {
   if (p.kind === 'base') return { cls: 'base', html: SHED_SVG };
   if (p.kind === 'hydrant') return { cls: 'hyd', html: '栓' };
   if (p.kind === 'tank') return { cls: 'tank', html: '槽' };
+  if (p.kind === 'box') return { cls: 'box', html: '箱' };
   return { cls: 'm' + p.merit, html: String(p.merit) };
 }
 function pinEl(p) {
@@ -527,11 +530,11 @@ function showForm(latlng, f, isNew) {
   }
 }
 
-// 消防水利(消火栓・防火水槽)の入力フォーム。種類を選び、防火水槽なら容量も入れられる
+// 消防水利(消火栓・防火水槽・初期消火箱)の入力フォーム。種類を選び、防火水槽なら容量も入れられる
 function openWaterForm(latlng, p) {
   const f = el('form', { className: 'form' });
   const kinds = el('div', { className: 'merits kinds' });
-  for (const k of ['hydrant', 'tank']) {
+  for (const k of WATER_KINDS) {
     const input = el('input', { type: 'radio', name: 'kind', value: k, checked: p ? p.kind === k : k === 'hydrant' });
     input.onchange = () => syncKind();
     kinds.append(el('label', {}, input, el('span', { className: pinSpec({ kind: k }).cls }, KIND_LABEL[k])));
@@ -581,7 +584,7 @@ function openWaterForm(latlng, p) {
 
 function openForm(latlng, p) {
   // 消防水利の地点(または、消防水利の地図での新規登録)は専用のフォームで
-  if (p ? p.kind === 'hydrant' || p.kind === 'tank' : mapKey === 'water') { openWaterForm(latlng, p); return; }
+  if (p ? WATER_KINDS.includes(p.kind) : mapKey === 'water') { openWaterForm(latlng, p); return; }
   const f = el('form', { className: 'form' });
   const hint = el('div', { className: 'hint' }, 'メリットを選んでください');
   const merits = el('div', { className: 'merits' });
@@ -892,8 +895,8 @@ const dlg = document.getElementById('dlg');
 const IMPORT_HELP = {
   radio: ['1行に1地点、「緯度,経度,メリット,メモ」の順で貼り付けてください(メモは省略可、タブ区切りも可)。',
     '35.1234,139.5678,5,○○交差点\n35.1250,139.5700,3'],
-  water: ['1行に1か所、「緯度,経度,種類,容量,メモ」の順で貼り付けてください。種類は「消火栓」か「防火水槽」(省略すると消火栓)。'
-    + '容量(m³)とメモは省略可、タブ区切りも可。',
+  water: ['1行に1か所、「緯度,経度,種類,容量,メモ」の順で貼り付けてください。種類は「消火栓」「防火水槽」「初期消火箱」のどれか(省略すると消火栓)。'
+    + '容量(m³)は防火水槽だけ。容量とメモは省略可、タブ区切りも可。',
     '35.1234,139.5678,消火栓,,○○公園の入口\n35.1250,139.5700,防火水槽,40'],
 };
 document.getElementById('btn-data').onclick = () => {
@@ -958,7 +961,7 @@ function parseImport(text, date) {
     }
     // 消防水利: 緯度,経度,種類,容量,メモ。種類は省略すると消火栓
     const label = c[2] || KIND_LABEL.hydrant;
-    const kind = ['hydrant', 'tank'].find((k) => KIND_LABEL[k] === label);
+    const kind = WATER_KINDS.find((k) => KIND_LABEL[k] === label);
     const capText = c[3] || '';
     const cap = capText === '' ? null : Number(capText);
     if (!kind || (cap !== null && !(cap > 0))) { bad.push(i + 1); return; }

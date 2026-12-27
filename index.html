@@ -59,9 +59,10 @@
   .m2 { background: var(--m2); color: #2b1500; }
   .m1 { background: var(--m1); color: #fff; }
   .m0 { background: var(--m0); color: #fff; }
-  /* 消防水利: 消火栓は赤に「栓」、防火水槽は青に「槽」 */
+  /* 消防水利: 消火栓は赤に「栓」、防火水槽は青に「槽」、初期消火箱は緑に「箱」 */
   .hyd { background: #d7191c; color: #fff; }
   .tank { background: #1565c0; color: #fff; }
+  .box { background: #2e7d32; color: #fff; }
 
   .ring-label { font-size: 11px; font-weight: 600; color: #1f3a5f; text-align: center; line-height: 16px;
                 background: rgba(255,255,255,.85); border-radius: 8px; }
@@ -90,7 +91,7 @@
   .form .merits input:focus-visible + span { outline: 2px solid #1f6feb; outline-offset: 2px; }
   .form .merits.off span { opacity: .15; cursor: default; }
   .form .merits.kinds { margin-bottom: 10px; }
-  .form .merits.kinds span { font-size: 15px; }
+  .form .merits.kinds span { font-size: 13px; white-space: nowrap; padding: 10px 4px; }
   .form .fld[hidden] { display: none; }
   .form .hint { min-height: 2.8em; max-width: 270px; color: #44505f; margin-bottom: 8px; }
   .form .fld { display: block; margin-bottom: 8px; }
