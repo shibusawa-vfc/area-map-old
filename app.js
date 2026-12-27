@@ -30,6 +30,8 @@ const MAPS = [
   { key: 'water', label: '消防水利', kinds: ['hydrant', 'tank', 'box'] },
 ];
 const KIND_LABEL = { point: '測定地点', base: BASE_LABEL, hydrant: '消火栓', tank: '防火水槽', box: '初期消火箱' };
+// 防火水槽の容量(m³)のうち、ボタンで選べるようにする値
+const CAPACITY_PRESETS = [40, 60, 80, 100, 200];
 // 消防水利の地図に出す種別(専用の入力フォームを使う)
 const WATER_KINDS = MAPS.find((m) => m.key === 'water').kinds;
 // いま表示している地図。URLの末尾(#water など)、前回見ていた地図、の順で決める
@@ -543,7 +545,25 @@ function openWaterForm(latlng, p) {
     type: 'number', min: '0', step: 'any', inputMode: 'decimal', placeholder: '例: 40',
     value: p && p.capacity ? String(p.capacity) : '',
   });
-  const capFld = el('label', { className: 'fld' }, el('span', {}, '容量(m³・任意)'), capacity);
+  capacity.setAttribute('aria-label', '容量(m³)');
+  // よくある容量はボタンで選べる。押すと数字の欄にも入り、欄の数字がその値のときだけボタンの色が変わる
+  const capBtns = CAPACITY_PRESETS.map((v) => {
+    const b = el('button', { type: 'button' }, String(v));
+    b.onclick = () => { capacity.value = String(v); syncCap(); };
+    return b;
+  });
+  const syncCap = () => {
+    const now = capacity.value.trim() === '' ? null : Number(capacity.value);
+    capBtns.forEach((b, i) => {
+      const on = now === CAPACITY_PRESETS[i];
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', String(on));
+    });
+  };
+  capacity.oninput = syncCap;
+  syncCap();
+  const capFld = el('div', { className: 'fld' }, el('span', {}, '容量(m³)'),
+    el('div', { className: 'caps' }, ...capBtns, capacity));
   const memo = el('input', { type: 'text', maxLength: 200, value: p ? p.memo : '', placeholder: '例: ○○公園の入口、歩道上' });
   const who = el('input', { type: 'text', maxLength: 40, value: myName, placeholder: '名前' });
   const err = el('div', { className: 'err' });
@@ -564,7 +584,9 @@ function openWaterForm(latlng, p) {
   f.onsubmit = async (ev) => {
     ev.preventDefault();
     const kind = kindNow();
+    // 防火水槽は容量が必須
     const cap = kind === 'tank' && capacity.value.trim() !== '' ? Number(capacity.value) : null;
+    if (kind === 'tank' && cap === null) { err.textContent = '容量を選ぶか、数字で入力してください'; capacity.focus(); return; }
     if (cap !== null && !(cap > 0)) { err.textContent = '容量は、0より大きい数字で入力してください'; capacity.focus(); return; }
     if (!who.value.trim()) { err.textContent = (p ? '更新者' : '登録者') + 'の名前を入力してください'; who.focus(); return; }
     saveName(who.value.trim());
@@ -896,7 +918,7 @@ const IMPORT_HELP = {
   radio: ['1行に1地点、「緯度,経度,メリット,メモ」の順で貼り付けてください(メモは省略可、タブ区切りも可)。',
     '35.1234,139.5678,5,○○交差点\n35.1250,139.5700,3'],
   water: ['1行に1か所、「緯度,経度,種類,容量,メモ」の順で貼り付けてください。種類は「消火栓」「防火水槽」「初期消火箱」のどれか(省略すると消火栓)。'
-    + '容量(m³)は防火水槽だけ。容量とメモは省略可、タブ区切りも可。',
+    + '容量(m³)は防火水槽だけで、防火水槽では必須。メモは省略可、タブ区切りも可。',
     '35.1234,139.5678,消火栓,,○○公園の入口\n35.1250,139.5700,防火水槽,40'],
 };
 document.getElementById('btn-data').onclick = () => {
@@ -964,7 +986,7 @@ function parseImport(text, date) {
     const kind = WATER_KINDS.find((k) => KIND_LABEL[k] === label);
     const capText = c[3] || '';
     const cap = capText === '' ? null : Number(capText);
-    if (!kind || (cap !== null && !(cap > 0))) { bad.push(i + 1); return; }
+    if (!kind || (cap !== null && !(cap > 0)) || (kind === 'tank' && cap === null)) { bad.push(i + 1); return; }
     ok.push({ lat, lon, kind, merit: null, capacity: kind === 'tank' ? cap : null, memo: c.slice(4).join(',') });
   });
   return { ok, bad };

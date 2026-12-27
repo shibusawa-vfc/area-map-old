@@ -220,9 +220,10 @@ function clean(p) {
     merit = Number(p.merit);
     if (p.merit === null || p.merit === '' || [0, 1, 2, 3, 4, 5].indexOf(merit) < 0) throw bad('メリットは0〜5で指定してください');
   }
-  // 容量(m³)は防火水槽だけが持つ。空欄でもよい
+  // 容量(m³)は防火水槽だけが持ち、防火水槽では必須
   let capacity = null;
-  if (kind === 'tank' && p.capacity !== null && p.capacity !== undefined && p.capacity !== '') {
+  if (kind === 'tank') {
+    if (p.capacity === null || p.capacity === undefined || p.capacity === '') throw bad('防火水槽は、容量(m³)を指定してください');
     capacity = Number(p.capacity);
     if (!isFinite(capacity) || capacity <= 0 || capacity > MAX_CAPACITY) throw bad('容量は、0より大きい数値(m³)で指定してください');
     capacity = Math.round(capacity * 10) / 10;
