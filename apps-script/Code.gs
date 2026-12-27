@@ -1,0 +1,355 @@
+/**
+ * 無線通信エリアマップ 保存用スクリプト(Google Apps Script)
+ *
+ * スプレッドシートに紐づけて使う。シートは初回の呼び出しで自動的に作られる。
+ *   地点      … 現在の地点(1行に1地点)
+ *   更新履歴  … 更新される前の状態(誤って上書きしたときに戻せるように)
+ *   削除済み  … 削除した地点
+ *   設定      … 設置ごとに変わる値(地図の中心にする器具置場の緯度・経度、境界の出典)
+ *   境界      … 管内の境界線(1行に1点)
+ *
+ * 設置の手順は README.md を参照。
+ *
+ * GET  -> {"ok": true, "points": [...]}  誰でも読める。登録者名・更新履歴は含めない
+ * POST -> JSON {"password": "…", "action": "list" | "add" | "bulk" | "update" | "delete", "name": "入力した人", ...}
+ *         パスワードが合ったときだけ受け付け、登録者名・更新履歴を含む全データを返す
+ */
+
+// 登録用のパスワードはコードに書かず、スクリプト プロパティ「PASSWORD」に入れる
+// (Apps Script の画面で、プロジェクトの設定 → スクリプト プロパティ。変更後のデプロイし直しは不要)
+function password() {
+  return PropertiesService.getScriptProperties().getProperty('PASSWORD') || '';
+}
+
+const TZ = 'Asia/Tokyo';
+const MAX_BULK = 2000;
+const MAX_POINTS = 20000;
+const MAX_HISTORY = 20; // 画面に返す履歴の件数(シートにはすべて残す)
+
+const CONFIG_HOME_LAT = '器具置場の緯度';
+const CONFIG_HOME_LON = '器具置場の経度';
+const CONFIG_BOUNDARY_SOURCE = '境界の出典';
+const POINT_HEAD = ['ID', '緯度', '経度', 'メリット', '測定日', '測定時刻', 'メモ', '種別', '登録日時', '登録者', '更新日時', '更新者'];
+const SHEETS = {
+  points: { name: '地点', head: POINT_HEAD },
+  history: { name: '更新履歴', head: ['地点ID', '上書きされた日時', '緯度', '経度', 'メリット', '測定日', '測定時刻', 'メモ', '種別', '入力日時', '入力者'] },
+  deleted: { name: '削除済み', head: POINT_HEAD.concat(['削除日時', '削除者']) },
+  // 設置ごとに変わる値。「値」の列を手で書き換える
+  config: {
+    name: '設定',
+    head: ['項目', '値', '説明'],
+    rows: [
+      [CONFIG_HOME_LAT, '', '地図の中心にする場所の緯度(例: 35.123456)。空欄なら管内全体を表示'],
+      [CONFIG_HOME_LON, '', '同じ場所の経度(例: 139.123456)'],
+      [CONFIG_BOUNDARY_SOURCE, '', '「境界」シートのデータの出典。地図の右下に表示する(例: e-Stat 国勢調査(2020))'],
+    ],
+  },
+  // 管内の境界線。1行に1点。同じ区域の点を「順番」の順につないで線にする
+  boundary: { name: '境界', head: ['区域', '順番', '緯度', '経度'] },
+};
+const KIND_BASE = '器具置場';
+const KIND_POINT = '測定地点';
+
+// ---------- 入口 ----------
+function doGet() {
+  try {
+    return json({ ok: true, points: readPoints(false).map(toPublic), config: readConfig() });
+  } catch (e) {
+    return failed(e);
+  }
+}
+
+// 想定外のエラー。詳細(スプレッドシートのIDなどを含むことがある)は外に返さず、実行ログにだけ残す
+function failed(e) {
+  console.error(e);
+  return json({ ok: false, error: 'サーバー側でエラーが起きました。少し待ってからもう一度お試しください' });
+}
+
+function doPost(e) {
+  let req;
+  try {
+    req = JSON.parse(e.postData.contents);
+    if (!req || typeof req !== 'object') throw new Error();
+  } catch (err) {
+    return json({ ok: false, error: '送信データを読めませんでした' });
+  }
+  const pw = password();
+  if (!pw) {
+    return json({ ok: false, error: 'パスワードが設定されていません(スクリプト プロパティ PASSWORD)' });
+  }
+  if (String(req.password || '') !== pw) {
+    return json({ ok: false, auth: true, error: 'パスワードが違います' });
+  }
+  const lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(20000);
+  } catch (err) {
+    return json({ ok: false, error: '混み合っています。少し待ってからもう一度お試しください' });
+  }
+  try {
+    handle(req);
+    return json({ ok: true, points: withHistory(readPoints(true)), config: readConfig() });
+  } catch (err) {
+    return err.bad ? json({ ok: false, error: err.message }) : failed(err);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function json(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function bad(msg) {
+  const e = new Error(msg);
+  e.bad = true;
+  return e;
+}
+
+// ---------- 操作 ----------
+function handle(req) {
+  const action = req.action;
+  const name = String(req.name || '').trim().slice(0, 40);
+  if (action === 'list') return;
+  if (action === 'add') {
+    appendRows('points', [toRow(newPoint(req.point, name))]);
+  } else if (action === 'bulk') {
+    const items = req.points;
+    if (!Array.isArray(items) || !items.length) throw bad('取り込むデータがありません');
+    if (items.length > MAX_BULK) throw bad('一度に取り込めるのは' + MAX_BULK + '件までです');
+    if (dataRows('points').length + items.length > MAX_POINTS) throw bad('登録件数の上限(' + MAX_POINTS + '件)を超えます');
+    appendRows('points', items.map(function (it) { return toRow(newPoint(it, name)); }));
+  } else if (action === 'update') {
+    const found = findPoint(req.id);
+    const old = found.point;
+    const p = clean(req.point);
+    const replaced = now();
+    // 更新前の状態を履歴に残す。入力日時・入力者は「その状態を書いた日時と人」
+    appendRows('history', [[
+      old.id, replaced, old.lat, old.lon, old.merit === null ? '' : old.merit, old.date, old.time, old.memo,
+      old.kind === 'base' ? KIND_BASE : KIND_POINT,
+      old.updated || old.created || '', old.updated ? (old.updater || '') : (old.author || ''),
+    ]]);
+    p.id = old.id;
+    p.created = old.created;
+    p.author = old.author;
+    p.updated = replaced;
+    p.updater = name;
+    writeRow('points', found.row, toRow(p));
+  } else if (action === 'delete') {
+    const found = findPoint(req.id);
+    appendRows('deleted', [toRow(found.point).concat([now(), name])]);
+    sheet('points').deleteRow(found.row);
+  } else {
+    throw bad('不明な操作です');
+  }
+}
+
+function newPoint(raw, name) {
+  const p = clean(raw);
+  p.id = Utilities.getUuid().replace(/-/g, '').slice(0, 12);
+  p.created = now();
+  p.author = name;
+  return p;
+}
+
+// 入力1件を検証して保存用の形にそろえる
+function clean(p) {
+  if (!p || typeof p !== 'object') throw bad('データの形式が正しくありません');
+  const lat = Number(p.lat);
+  const lon = Number(p.lon);
+  if (p.lat === null || p.lat === '' || p.lon === null || p.lon === '' || !isFinite(lat) || !isFinite(lon)) {
+    throw bad('緯度・経度が数値ではありません');
+  }
+  if (lat < -90 || lat > 90 || lon < -180 || lon > 180) throw bad('緯度・経度の範囲が正しくありません');
+  const kind = p.kind === 'base' ? 'base' : 'point';
+  let merit = null;
+  if (kind === 'point') {
+    merit = Number(p.merit);
+    if (p.merit === null || p.merit === '' || [0, 1, 2, 3, 4, 5].indexOf(merit) < 0) throw bad('メリットは0〜5で指定してください');
+  }
+  let date = String(p.date || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) date = '';
+  let time = String(p.time || '');
+  if (!date || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) time = '';
+  return {
+    lat: Math.round(lat * 1e6) / 1e6,
+    lon: Math.round(lon * 1e6) / 1e6,
+    kind: kind,
+    merit: merit,
+    memo: String(p.memo || '').trim().slice(0, 200),
+    date: date,
+    time: time,
+  };
+}
+
+// ---------- シートの読み書き ----------
+function now() {
+  return Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd'T'HH:mm:ssZ");
+}
+
+// シートを返す。なければ見出し付きで作る。
+// 日付や時刻が勝手に変換されないよう、全体を「書式なしテキスト」にしておく
+function sheet(key) {
+  const def = SHEETS[key];
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sh = ss.getSheetByName(def.name);
+  if (!sh) {
+    sh = ss.insertSheet(def.name);
+    sh.getRange(1, 1, sh.getMaxRows(), def.head.length).setNumberFormat('@');
+    sh.getRange(1, 1, 1, def.head.length).setValues([def.head]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+    if (def.rows) sh.getRange(2, 1, def.rows.length, def.head.length).setValues(def.rows);
+  }
+  return sh;
+}
+
+function dataRows(key) {
+  const sh = sheet(key);
+  const last = sh.getLastRow();
+  if (last < 2) return [];
+  return sh.getRange(2, 1, last - 1, SHEETS[key].head.length).getDisplayValues();
+}
+
+// 「設定」シートの内容。画面に渡してよいものだけを返す
+function readConfig() {
+  const v = {};
+  dataRows('config').forEach(function (r) { v[String(r[0]).trim()] = String(r[1]).trim(); });
+  const lat = parseFloat(v[CONFIG_HOME_LAT]);
+  const lon = parseFloat(v[CONFIG_HOME_LON]);
+  const ok = isFinite(lat) && isFinite(lon) && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180;
+  return {
+    home: ok ? { lat: lat, lon: lon } : null,
+    boundary: readBoundary(),
+    boundarySource: (v[CONFIG_BOUNDARY_SOURCE] || '').slice(0, 100),
+  };
+}
+
+// 「境界」シートを、区域ごとの線 [{ name: 区域, ring: [[緯度, 経度], ...] }] にする。読めない行は飛ばす
+function readBoundary() {
+  const by = {};
+  const order = [];
+  dataRows('boundary').forEach(function (r, i) {
+    const name = String(r[0]).trim();
+    const lat = parseFloat(r[2]);
+    const lon = parseFloat(r[3]);
+    if (!isFinite(lat) || !isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) return;
+    if (!by[name]) {
+      by[name] = [];
+      order.push(name);
+    }
+    const seq = parseFloat(r[1]);
+    by[name].push({ seq: isFinite(seq) ? seq : i, row: i, pt: [lat, lon] });
+  });
+  return order.map(function (name) {
+    const pts = by[name].sort(function (a, b) { return a.seq - b.seq || a.row - b.row; });
+    return { name: name, ring: pts.map(function (p) { return p.pt; }) };
+  });
+}
+
+// セルに入れる文字列。先頭が = や + だと数式として扱われるので、文字として入るようにする
+function cell(v) {
+  const s = v === null || v === undefined ? '' : String(v);
+  return /^[=+]/.test(s) ? "'" + s : s;
+}
+
+function appendRows(key, rows) {
+  const sh = sheet(key);
+  const width = SHEETS[key].head.length;
+  const start = sh.getLastRow() + 1;
+  const lack = start + rows.length - 1 - sh.getMaxRows();
+  if (lack > 0) sh.insertRowsAfter(sh.getMaxRows(), lack);
+  sh.getRange(start, 1, rows.length, width).setNumberFormat('@')
+    .setValues(rows.map(function (r) { return r.map(cell); }));
+}
+
+function writeRow(key, row, values) {
+  sheet(key).getRange(row, 1, 1, values.length).setNumberFormat('@').setValues([values.map(cell)]);
+}
+
+function toRow(p) {
+  return [
+    p.id, p.lat, p.lon, p.merit === null ? '' : p.merit, p.date, p.time, p.memo,
+    p.kind === 'base' ? KIND_BASE : KIND_POINT,
+    p.created || '', p.author || '', p.updated || '', p.updater || '',
+  ];
+}
+
+// シートの1行を地点にする。緯度・経度・メリットが読めない行は null(画面には出さない)
+function toPoint(r) {
+  const lat = parseFloat(r[1]);
+  const lon = parseFloat(r[2]);
+  if (!isFinite(lat) || !isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
+  const kind = String(r[7]).trim() === KIND_BASE ? 'base' : 'point';
+  let merit = null;
+  if (kind === 'point') {
+    if (!/^[0-5]$/.test(String(r[3]).trim())) return null;
+    merit = Number(r[3]);
+  }
+  const p = {
+    id: String(r[0]).trim(), lat: lat, lon: lon, kind: kind, merit: merit,
+    memo: String(r[6]), date: String(r[4]).trim(), time: String(r[5]).trim(),
+    created: String(r[8]).trim(), author: String(r[9]).trim(),
+  };
+  if (String(r[10]).trim()) {
+    p.updated = String(r[10]).trim();
+    p.updater = String(r[11]).trim();
+  }
+  return p;
+}
+
+// 地点の一覧。fillIds=true のときは、シートに手で足された行(IDが空)にIDを振る
+function readPoints(fillIds) {
+  const out = [];
+  dataRows('points').forEach(function (r, i) {
+    const p = toPoint(r);
+    if (!p) return;
+    if (!p.id && fillIds) {
+      p.id = Utilities.getUuid().replace(/-/g, '').slice(0, 12);
+      if (!p.created) p.created = now();
+      sheet('points').getRange(i + 2, 1).setNumberFormat('@').setValue(p.id);
+      sheet('points').getRange(i + 2, 9).setNumberFormat('@').setValue(p.created);
+    }
+    out.push(p);
+  });
+  return out;
+}
+
+function findPoint(id) {
+  const rows = dataRows('points');
+  for (let i = 0; i < rows.length; i++) {
+    if (id && String(rows[i][0]).trim() === String(id)) {
+      const p = toPoint(rows[i]);
+      if (p) return { row: i + 2, point: p };
+    }
+  }
+  throw bad('対象の地点が見つかりません(すでに削除されたかもしれません)');
+}
+
+// 認証なしの読み取りでは個人名と履歴を返さない
+function toPublic(p) {
+  const q = {};
+  Object.keys(p).forEach(function (k) {
+    if (k !== 'author' && k !== 'updater') q[k] = p[k];
+  });
+  return q;
+}
+
+// 地点ごとに、更新前の状態(新しいほうから MAX_HISTORY 件)を付ける
+function withHistory(points) {
+  const by = {};
+  dataRows('history').forEach(function (r) {
+    const id = String(r[0]).trim();
+    const kind = String(r[8]).trim() === KIND_BASE ? 'base' : 'point';
+    (by[id] = by[id] || []).push({
+      lat: parseFloat(r[2]), lon: parseFloat(r[3]), kind: kind,
+      merit: kind === 'base' || String(r[4]).trim() === '' ? null : Number(r[4]),
+      memo: String(r[7]), date: String(r[5]).trim(), time: String(r[6]).trim(),
+      at: String(r[9]).trim(), name: String(r[10]).trim(), replaced: String(r[1]).trim(),
+    });
+  });
+  points.forEach(function (p) {
+    if (by[p.id]) p.history = by[p.id].slice(-MAX_HISTORY);
+  });
+  return points;
+}
