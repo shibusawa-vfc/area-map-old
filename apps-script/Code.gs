@@ -17,11 +17,22 @@
 
 // 登録用のパスワードはコードに書かず、スクリプト プロパティ「PASSWORD」に入れる
 // (Apps Script の画面で、プロジェクトの設定 → スクリプト プロパティ。変更後のデプロイし直しは不要)
+// 設定欄の読み出しには1日の回数の上限があるので、読んだ値を数分間だけ覚えておく
+// (でたらめな送信を大量に受けても上限を使い切らないように)。
+// そのため、パスワードを変えたあと、反映まで最大 PASSWORD_CACHE_SEC 秒かかる
+const PASSWORD_CACHE_SEC = 300;
 function password() {
-  return PropertiesService.getScriptProperties().getProperty('PASSWORD') || '';
+  const cache = CacheService.getScriptCache();
+  let pw = cache.get('PASSWORD');
+  if (pw === null) {
+    pw = PropertiesService.getScriptProperties().getProperty('PASSWORD') || '';
+    if (pw) cache.put('PASSWORD', pw, PASSWORD_CACHE_SEC);
+  }
+  return pw;
 }
 
 const TZ = 'Asia/Tokyo';
+const MAX_BODY = 1000000; // 受け付ける送信データの大きさ(文字数)。これを超えたら中身を読まずに断る
 const MAX_BULK = 2000;
 const MAX_POINTS = 20000;
 const MAX_HISTORY = 20; // 画面に返す履歴の件数(シートにはすべて残す)
@@ -68,12 +79,19 @@ function failed(e) {
 function doPost(e) {
   let req;
   try {
-    req = JSON.parse(e.postData.contents);
+    const body = e.postData.contents;
+    if (body.length > MAX_BODY) return json({ ok: false, error: '送信データが大きすぎます' });
+    req = JSON.parse(body);
     if (!req || typeof req !== 'object') throw new Error();
   } catch (err) {
     return json({ ok: false, error: '送信データを読めませんでした' });
   }
-  const pw = password();
+  let pw;
+  try {
+    pw = password();
+  } catch (err) {
+    return failed(err);
+  }
   if (!pw) {
     return json({ ok: false, error: 'パスワードが設定されていません(スクリプト プロパティ PASSWORD)' });
   }
@@ -112,6 +130,7 @@ function handle(req) {
   const name = String(req.name || '').trim().slice(0, 40);
   if (action === 'list') return;
   if (action === 'add') {
+    if (dataRows('points').length + 1 > MAX_POINTS) throw bad('登録件数の上限(' + MAX_POINTS + '件)を超えます');
     appendRows('points', [toRow(newPoint(req.point, name))]);
   } else if (action === 'bulk') {
     const items = req.points;
@@ -124,6 +143,7 @@ function handle(req) {
     const old = found.point;
     const p = clean(req.point);
     const replaced = now();
+    checkRow(found);
     // 更新前の状態を履歴に残す。入力日時・入力者は「その状態を書いた日時と人」
     appendRows('history', [[
       old.id, replaced, old.lat, old.lon, old.merit === null ? '' : old.merit, old.date, old.time, old.memo,
@@ -135,10 +155,13 @@ function handle(req) {
     p.author = old.author;
     p.updated = replaced;
     p.updater = name;
+    checkRow(found);
     writeRow('points', found.row, toRow(p));
   } else if (action === 'delete') {
     const found = findPoint(req.id);
+    checkRow(found);
     appendRows('deleted', [toRow(found.point).concat([now(), name])]);
+    checkRow(found);
     sheet('points').deleteRow(found.row);
   } else {
     throw bad('不明な操作です');
@@ -326,6 +349,13 @@ function findPoint(id) {
   throw bad('対象の地点が見つかりません(すでに削除されたかもしれません)');
 }
 
+// 書き込む直前に、その行がまだ同じ地点かを確かめる。
+// 探してから書くまでの間に、シートが手で並べ替えられたり行が消されたりすると、別の地点を書き換えてしまうため
+function checkRow(found) {
+  const id = String(sheet('points').getRange(found.row, 1, 1, 1).getDisplayValues()[0][0]).trim();
+  if (id !== found.point.id) throw bad('シートが変更されたため、処理を中止しました。もう一度お試しください');
+}
+
 // 認証なしの読み取りでは個人名と履歴を返さない
 function toPublic(p) {
   const q = {};
@@ -341,9 +371,14 @@ function withHistory(points) {
   dataRows('history').forEach(function (r) {
     const id = String(r[0]).trim();
     const kind = String(r[8]).trim() === KIND_BASE ? 'base' : 'point';
+    const lat = parseFloat(r[2]);
+    const lon = parseFloat(r[3]);
+    // 手で直されて読めなくなった行は飛ばす(そのまま返すと、画面で履歴が開けなくなる)
+    if (!isFinite(lat) || !isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) return;
+    if (kind === 'point' && !/^[0-5]$/.test(String(r[4]).trim())) return;
     (by[id] = by[id] || []).push({
-      lat: parseFloat(r[2]), lon: parseFloat(r[3]), kind: kind,
-      merit: kind === 'base' || String(r[4]).trim() === '' ? null : Number(r[4]),
+      lat: lat, lon: lon, kind: kind,
+      merit: kind === 'base' ? null : Number(r[4]),
       memo: String(r[7]), date: String(r[5]).trim(), time: String(r[6]).trim(),
       at: String(r[9]).trim(), name: String(r[10]).trim(), replaced: String(r[1]).trim(),
     });
