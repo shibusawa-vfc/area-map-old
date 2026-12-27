@@ -673,9 +673,13 @@ document.getElementById('login-form').onsubmit = async (ev) => {
 // 編集終了: 見るだけの状態に戻し、覚えていたパスワードと登録者名を消す
 document.getElementById('btn-logout').onclick = async () => {
   map.closePopup();
+  const pass = user;
   setUser('');
   saveName(''); // 共用端末に名前を残さない
   render();
+  // 保存先が覚えているパスワードも捨てさせる(パスワードを変えた直後に、すぐ切り替わるように)。
+  // 失敗しても、保存先は5分以内に自分で読み直すので、何もしない
+  if (pass) await call({ password: pass, action: 'forget' }).catch(() => {});
   try {
     await api(); // 登録者名などを含まない公開用データに読み直す
   } catch (e) {

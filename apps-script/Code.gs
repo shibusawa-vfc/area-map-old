@@ -98,6 +98,12 @@ function doPost(e) {
   if (String(req.password || '') !== pw) {
     return json({ ok: false, auth: true, error: 'パスワードが違います' });
   }
+  // 「編集終了」: 覚えているパスワードを捨てる。設定欄を書き換えた直後なら、すぐ新しい値に切り替わる。
+  // 正しいパスワードが付いているときだけ受けるので、知らない人が連打して読み出しを増やすことはできない
+  if (req.action === 'forget') {
+    CacheService.getScriptCache().remove('PASSWORD');
+    return json({ ok: true });
+  }
   const lock = LockService.getScriptLock();
   try {
     lock.waitLock(20000);
