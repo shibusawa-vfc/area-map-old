@@ -116,6 +116,14 @@ function showStatus(msg, info) {
   s.classList.toggle('info', !!info);
   if (msg && !info) setTimeout(() => { if (s.textContent === msg) s.textContent = ''; }, 8000);
 }
+// 保存先の応答(2秒ほど)を待つ間、ボタンを押せなくして「登録中…」などと表示する。
+// 戻り値の関数を呼ぶと、ボタンを元に戻す
+function busy(btn, label) {
+  const text = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = label;
+  return () => { btn.disabled = false; btn.textContent = text; };
+}
 // 登録者・更新者として記録する名前。一度入力したらこの端末に覚えておく
 const NAME_KEY = 'radio-coverage-name';
 let myName = '';
@@ -387,11 +395,13 @@ function showInfo(p) {
   del.onclick = async () => {
     if (!confirm('この地点を削除しますか?')) return;
     if (askName('削除する人') === null) return;
+    const done = busy(del, '削除中…');
     try {
       await api({ action: 'delete', id: p.id });
       map.closePopup();
     } catch (e) {
       showStatus(e.message);
+      done();
     }
   };
   if (user) {
@@ -423,14 +433,14 @@ function showHistory(p) {
     const back = el('button', { type: 'button' }, 'この状態に戻す');
     back.onclick = async () => {
       if (askName('戻す人') === null) return;
-      back.disabled = true;
+      const done = busy(back, '戻しています…');
       try {
         const point = { lat: h.lat, lon: h.lon, kind: h.kind, merit: h.merit, memo: h.memo, date: h.date, time: h.time };
         await api({ action: 'update', id: p.id, point });
         map.closePopup();
       } catch (e) {
         showStatus(e.message);
-        back.disabled = false;
+        done();
       }
     };
     item.append(el('div', { className: 'btns' }, back));
@@ -499,13 +509,14 @@ function openForm(latlng, p) {
       merit: isBase.checked ? null : Number(c.value),
       date: date.value.slice(0, 10), time: date.value.slice(11, 16), memo: memo.value,
     };
-    saveBtn.disabled = true;
+    err.textContent = '';
+    const done = busy(saveBtn, p ? '更新中…' : '登録中…');
     try {
       await api(p ? { action: 'update', id: p.id, point } : { action: 'add', point });
       map.closePopup();
     } catch (e) {
       err.textContent = e.message;
-      saveBtn.disabled = false;
+      done();
     }
   };
 
@@ -817,6 +828,8 @@ document.getElementById('btn-import').onclick = async () => {
   const impName = document.getElementById('imp-name').value.trim();
   if (!impName) { msg.textContent = '登録者の名前を入力してください。'; return; }
   saveName(impName);
+  msg.textContent = '';
+  const done = busy(document.getElementById('btn-import'), '登録中…');
   try {
     await api({ action: 'bulk', points: ok });
     msg.textContent = ok.length + '件を登録しました。' + badNote;
@@ -825,6 +838,7 @@ document.getElementById('btn-import').onclick = async () => {
   } catch (e) {
     msg.textContent = e.message;
   }
+  done();
 };
 
 // ---------- 起動 ----------
