@@ -540,13 +540,12 @@ map.on('click', (e) => {
   openForm(e.latlng, null);
 });
 
-// ---------- 現在地の表示・追従 ----------
-// ボタンを押すたびに 表示 → 追従 → 終了 と切り替わる(ボタンの文字は「次に押すと起きること」)。
-//  表示: 現在地を青い丸で出す。地図の中央は器具置場のまま(画面外なら中央を保って縮小する)
-//  追従: 移動に合わせて地図を動かす。地図を指で動かすと「表示」に戻る
+// ---------- 現在地の表示 ----------
+// ボタンを押すたびに 表示 ⇔ 終了 と切り替わる(ボタンの文字は「次に押すと起きること」)。
+// 表示中は、現在地のアイコンが移動に合わせて動く。地図の中央は器具置場のまま
+// (現在地が画面外に出たら、中央を保って縮小する)
 const locBtn = document.getElementById('btn-locate');
 let watchId = null;
-let follow = false;
 let lastFix = null;
 let hereWait = null; // 「現在地で登録」が位置を待っている間の受け取り口
 let locDot = null;
@@ -556,7 +555,7 @@ let wakeLock = null;
 let keepHome = true;
 
 function updateLocBtn() {
-  locBtn.textContent = watchId === null ? '現在地を表示' : follow ? '現在地を消す' : '追従する';
+  locBtn.textContent = watchId === null ? '現在地を表示' : '現在地を消す';
   locBtn.classList.toggle('on', watchId !== null);
 }
 // 器具置場を中央にしたまま、指定の位置が画面に入るように(必要なときだけ)縮小する
@@ -570,7 +569,7 @@ function showKeepingHome(ll) {
   const o = Math.max(dLon, Math.abs(ll.lng - HOME.lon));
   map.fitBounds([[HOME.lat - a, HOME.lon - o], [HOME.lat + a, HOME.lon + o]], { animate: false, padding: [30, 30] });
 }
-// 追従中は画面が消えないようにする(対応している端末のみ)
+// 現在地の表示中は画面が消えないようにする(対応している端末のみ)
 async function keepAwake(on) {
   try {
     if (on && navigator.wakeLock && !wakeLock) {
@@ -590,7 +589,6 @@ document.addEventListener('visibilitychange', () => {
 function stopLocate() {
   if (watchId !== null) navigator.geolocation.clearWatch(watchId);
   watchId = null;
-  follow = false;
   lastFix = null;
   if (locDot) { locDot.remove(); locAcc.remove(); locDot = locAcc = null; }
   keepAwake(false);
@@ -614,13 +612,11 @@ function onFix(pos) {
   }
   // 入力フォームなどを開いている間は地図を動かさない
   if (popupOpen) return;
-  if (follow) map.panTo(ll);
-  else if (keepHome) showKeepingHome(ll);
+  if (keepHome) showKeepingHome(ll);
 }
 locBtn.onclick = () => {
   if (!navigator.geolocation) { showStatus('この端末では現在地を取得できません'); return; }
   if (watchId === null) {
-    follow = false;
     keepHome = true;
     watchId = navigator.geolocation.watchPosition(onFix, (e) => {
       showStatus(e.code === 1
@@ -629,18 +625,12 @@ locBtn.onclick = () => {
       if (e.code === 1) stopLocate(); // 許可されなかった
     }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
     keepAwake(true);
-  } else if (!follow) {
-    follow = true;
-    if (lastFix) map.setView(lastFix.ll, Math.max(map.getZoom(), 16));
   } else {
     stopLocate();
   }
   updateLocBtn();
 };
-map.on('dragstart', () => {
-  keepHome = false;
-  if (follow) { follow = false; updateLocBtn(); }
-});
+map.on('dragstart', () => { keepHome = false; });
 
 // ---------- 編集の開始と終了 ----------
 // 編集: パスワードを入力して、登録・更新・削除ができる状態にする
@@ -704,7 +694,7 @@ const HERE_WAIT_MS = 10000; // 誤差が収まるのを待つ上限
 
 function registerAt(ll) {
   showStatus('');
-  if (!follow) showKeepingHome(ll);
+  showKeepingHome(ll);
   openForm(ll, null);
 }
 
@@ -713,7 +703,7 @@ hereBtn.onclick = () => {
     showStatus('この端末は位置情報に対応していません。' + TAP_HINT);
     return;
   }
-  // 現在地を表示中(追従中を含む)なら、その位置を使う。
+  // 現在地を表示中なら、その位置を使う。
   // 端末は「位置が変わったとき」にしか知らせてこないことがあり、止まっていると何十秒も更新が来ない。
   // 表示中は動けば必ず更新されるので、最後の位置が古くても現在地として扱ってよい。
   // 表示していないときは、直近(10秒以内)の位置だけを使う
@@ -842,7 +832,6 @@ document.getElementById('btn-import').onclick = async () => {
 
 // ---------- 起動 ----------
 document.getElementById('btn-home').onclick = () => {
-  if (follow) { follow = false; updateLocBtn(); }
   keepHome = true;
   goHome();
 };
