@@ -537,6 +537,7 @@ const locBtn = document.getElementById('btn-locate');
 let watchId = null;
 let follow = false;
 let lastFix = null;
+let hereWait = null; // 「現在地で登録」が位置を待っている間の受け取り口
 let locDot = null;
 let locAcc = null;
 let wakeLock = null;
@@ -571,6 +572,9 @@ async function keepAwake(on) {
 }
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && watchId !== null) keepAwake(true);
+  // 画面を消している間は位置が更新されない。その間に移動しているかもしれないので、
+  // 覚えている位置は「現在地で登録」には使わない(次に位置が届くまで待たせる)
+  if (document.visibilityState === 'hidden') lastFix = null;
 });
 function stopLocate() {
   if (watchId !== null) navigator.geolocation.clearWatch(watchId);
@@ -584,6 +588,7 @@ function stopLocate() {
 function onFix(pos) {
   const ll = L.latLng(pos.coords.latitude, pos.coords.longitude);
   lastFix = { ll, time: Date.now(), accuracy: pos.coords.accuracy };
+  if (hereWait) hereWait(ll, pos.coords.accuracy); // 「現在地で登録」が位置を待っていれば渡す
   if (!locDot) {
     locAcc = L.circle(ll, { radius: pos.coords.accuracy, color: '#1a73e8', weight: 1, fillOpacity: 0.12, interactive: false }).addTo(map);
     // 現在地は積載車のアイコンで表す
@@ -698,8 +703,11 @@ hereBtn.onclick = () => {
     showStatus('この端末は位置情報に対応していません。' + TAP_HINT);
     return;
   }
-  // 現在地を表示中で、直近(10秒以内)に十分な精度の位置があればそれを使う
-  if (lastFix && Date.now() - lastFix.time < 10000 && lastFix.accuracy <= MAX_ACCURACY) {
+  // 現在地を表示中(追従中を含む)なら、その位置を使う。
+  // 端末は「位置が変わったとき」にしか知らせてこないことがあり、止まっていると何十秒も更新が来ない。
+  // 表示中は動けば必ず更新されるので、最後の位置が古くても現在地として扱ってよい。
+  // 表示していないときは、直近(10秒以内)の位置だけを使う
+  if (lastFix && lastFix.accuracy <= MAX_ACCURACY && (watchId !== null || Date.now() - lastFix.time < 10000)) {
     registerAt(lastFix.ll);
     return;
   }
@@ -720,6 +728,7 @@ hereBtn.onclick = () => {
   progress();
   const tick = setInterval(progress, 1000);
   const finish = (msg) => {
+    hereWait = null;
     navigator.geolocation.clearWatch(id);
     clearInterval(tick);
     clearTimeout(timer);
@@ -730,17 +739,21 @@ hereBtn.onclick = () => {
     ? '現在地を取得できませんでした。少し待ってから、もう一度「現在地で登録」を押してください。' + TAP_HINT
     : '位置を絞り込めませんでした(誤差 約' + Math.round(best) + 'm)。少し待ってから、もう一度「現在地で登録」を押してください。' + TAP_HINT),
   HERE_WAIT_MS);
+  // 位置が届いたときの処理。この場で始めた測位と、「現在地を表示」の測位のどちらから届いても受ける
+  const got = (ll, accuracy) => {
+    last = accuracy;
+    if (last <= MAX_ACCURACY) {
+      finish();
+      registerAt(ll);
+      return;
+    }
+    if (best === null || last < best) best = last;
+    progress();
+  };
+  hereWait = got;
+  if (lastFix && watchId !== null) got(lastFix.ll, lastFix.accuracy); // 表示中の位置(誤差が大きい)を経過表示に出す
   id = navigator.geolocation.watchPosition(
-    (pos) => {
-      last = pos.coords.accuracy;
-      if (last <= MAX_ACCURACY) {
-        finish();
-        registerAt(L.latLng(pos.coords.latitude, pos.coords.longitude));
-        return;
-      }
-      if (best === null || last < best) best = last;
-      progress();
-    },
+    (pos) => { if (hereWait === got) got(L.latLng(pos.coords.latitude, pos.coords.longitude), pos.coords.accuracy); },
     (e) => {
       // 許可がない場合はすぐ終了。それ以外(一時的に測位できない)は上限まで待つ
       if (e.code === 1) finish('位置情報が許可されていません。端末の設定で、このページの位置情報を許可してください。' + TAP_HINT);
