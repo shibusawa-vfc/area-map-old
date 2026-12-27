@@ -1,9 +1,9 @@
-# 無線通信エリアマップ
+# 渋沢エリアマップ
 
 無線がどこまで届くかを、地図で見えるようにするページです。
 器具置場から管内を積載車で回り、各地点での通信状況を「メリット」(0〜5)で登録します。
 
-**地図を開く: https://shibusawa-vfc.github.io/radio-coverage/**
+**地図を開く: https://shibusawa-vfc.github.io/area-map/**
 
 ## できること
 
